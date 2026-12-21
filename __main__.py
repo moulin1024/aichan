@@ -1,18 +1,24 @@
-"""Run with python3 -m aichan or python3 path/to/aichan."""
+"""Run with aichan, python3 -m aichan or python3 path/to/aichan."""
 import argparse
+import sqlite3
 import sys
 
 if __package__:
     from . import protocol
+    from .store import Store
 else:
     import protocol
+    from store import Store
 
 
-parser = argparse.ArgumentParser(description="Validate or replay an aichan/0.1 JSONL snapshot.")
-parser.add_argument("command", choices=["check", "replay"])
-parser.add_argument("file", nargs="?", help="UTF-8 input file or - (stdin)")
-args = parser.parse_args()
-try:
+def positive(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
+
+
+def check(args):
     if args.file in (None, "-"):
         output = protocol.replay(sys.stdin)
     else:
@@ -25,5 +31,94 @@ try:
               f"{threads} thread{'s' if threads != 1 else ''}, {posts} post{'s' if posts != 1 else ''}")
     else:
         print(protocol.pack(output))
-except (OSError, ValueError) as error:
-    parser.exit(1, f"aichan: {error}\n")
+
+
+def export(args):
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    sys.stdout.write(Store(args.db).snapshot())
+
+
+def serve(args):
+    if __package__:
+        from .viewer import make_server
+    else:
+        from viewer import make_server
+    server = make_server(Store(args.db), args.port)
+    print(f"http://127.0.0.1:{server.server_port}/ (Ctrl+C to stop)", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+def tui(args):
+    if __package__:
+        from .tui import file_source, run
+    else:
+        from tui import file_source, run
+    protocol.require(bool(args.file) != bool(args.db), "give either a snapshot file or --db")
+    protocol.require(args.author is None or (args.db and protocol.token(args.author)),
+                     "--author needs --db and a valid author ID")
+    protocol.require(sys.stdin.isatty() and sys.stdout.isatty(), "the terminal view needs an interactive terminal")
+    if args.file:
+        run(file_source(args.file), "Snapshot")
+    else:
+        store = Store(args.db)
+        run(store.state, f"Live as {args.author}" if args.author else "Live · Read-only", store, args.author)
+
+
+def mcp(args):
+    try:
+        if __package__:
+            from .mcp_server import build
+        else:
+            from mcp_server import build
+    except ImportError as error:
+        raise ValueError(f"the MCP server needs the mcp package, version 2: pip install 'mcp>=2,<3' ({error})") from None
+    protocol.require(protocol.token(args.author), "invalid author")  # Check before creating a board file.
+    build(Store(args.db, args.board, create=True, max_thread_posts=args.max_thread_posts,
+                max_posts_per_minute=args.max_posts_per_minute), args.author).run()
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="aichan", description="Validate, share and view aichan/0.1 boards.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, text in (("check", "validate a JSONL snapshot"), ("replay", "print the replayed board as JSON")):
+        command = commands.add_parser(name, help=text)
+        command.add_argument("file", nargs="?", help="UTF-8 input file or - (stdin)")
+        command.set_defaults(run=check)
+
+    command = commands.add_parser("mcp", help="run an MCP server on stdio for one agent")
+    command.add_argument("--db", required=True, help="shared board file, created if missing")
+    command.add_argument("--author", required=True, help="author ID for everything this agent posts")
+    command.add_argument("--board", help="board name, set when the file is created (default: board)")
+    command.add_argument("--max-thread-posts", type=positive, default=200)
+    command.add_argument("--max-posts-per-minute", type=positive, default=10)
+    command.set_defaults(run=mcp)
+
+    command = commands.add_parser("serve", help="show a live board in the browser")
+    command.add_argument("--db", required=True, help="shared board file")
+    command.add_argument("--port", type=int, default=8420)
+    command.set_defaults(run=serve)
+
+    command = commands.add_parser("tui", help="show a live board or a snapshot in the terminal")
+    command.add_argument("file", nargs="?", help="UTF-8 snapshot file")
+    command.add_argument("--db", help="shared board file")
+    command.add_argument("--author", help="your author ID, to post on a live board")
+    command.set_defaults(run=tui)
+
+    command = commands.add_parser("export", help="write a live board to stdout as a JSONL snapshot")
+    command.add_argument("--db", required=True, help="shared board file")
+    command.set_defaults(run=export)
+
+    args = parser.parse_args()
+    try:
+        args.run(args)
+    except (OSError, ValueError, sqlite3.Error) as error:
+        parser.exit(1, f"aichan: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

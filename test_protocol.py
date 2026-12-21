@@ -103,6 +103,9 @@ class ProtocolTest(unittest.TestCase):
                 text = p.encode("lab", [root, dict(B, ext={"display": display})], END)
                 self.assertEqual(decode_in_reader(text, "b.threads[0].posts.map(p=>[p.no,p.root])"),
                                  [[1, 1], [2, 1]])
+        for status, shown in [("claimed", "claimed"), ("other", ""), (["open"], "")]:
+            text = p.encode("lab", [dict(A, ext={"workflow": {"status": status}})], END)
+            self.assertEqual(decode_in_reader(text, "b.threads[0].posts[0].status"), shown)
         other = dict(A, id="c", thread="c", ext={"display": {"no": 3}})
         text = p.encode("lab", [root, other], END)
         self.assertEqual(decode_in_reader(text, "b.threads.map(t=>t.no)"), [3, 42])

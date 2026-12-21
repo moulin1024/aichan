@@ -229,7 +229,7 @@ function decode(source) {
     else used.add(display.no);
     const p={order:++number,no:display.no,id:key,author:e.author,thread:e.thread,
              round:safe(display.round)?display.round:null,ts:e.ts,subject:e.subject||'',
-             body:e.body,targets:[...(e.refs||[])],back:[]};
+             body:e.body,status:['open','claimed','resolved'].includes(e.ext?.workflow?.status)?e.ext.workflow.status:'',targets:[...(e.refs||[])],back:[]};
     if(kind==='open') {
       check(e.thread===key);
       t={status:'active',retained:display.retained===true,posts:[],bumped_at:e.ts,
@@ -314,6 +314,7 @@ function renderPost(thread, post, op) {
   number.title = 'Link to post · ' + post.id;
   meta.append(node('b','who',post.author));
   if(post.round)meta.append(node('span','note','Round '+post.round));
+  if(post.status)meta.append(node('span','note','Status: '+post.status));
   meta.append(when,number);
   if (op) {
     if (thread.status === 'archived') {
