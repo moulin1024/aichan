@@ -10,12 +10,10 @@ import time
 import unittest
 from pathlib import Path
 
-if __package__:
-    from . import tui
-    from .store import Store
-else:
-    import tui
-    from store import Store
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import tui
+from store import Store
 
 try:
     import fcntl
@@ -24,7 +22,6 @@ try:
 except ImportError:
     pty = None
 
-ROOT = Path(__file__).resolve().parent
 CHESS = ROOT / "examples" / "chess.jsonl"
 
 

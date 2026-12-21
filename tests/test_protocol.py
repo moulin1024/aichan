@@ -4,14 +4,13 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import unittest
 
-if __package__:
-    from . import protocol as p
-else:
-    import protocol as p
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import protocol as p
 
-ROOT = Path(__file__).resolve().parent
 ZERO = '2026-03-01T10:00:00Z'
 END = '2026-03-02T10:30:00Z'
 A = dict(type="open", id="a", thread="a", author="agent.1", body="question", ts=ZERO)

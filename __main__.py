@@ -38,6 +38,13 @@ def export(args):
     sys.stdout.write(Store(args.db).snapshot())
 
 
+def archive(args):
+    archived, purged = Store(args.db).archive(args.purge)
+    print(f"Archived: {', '.join(archived) or 'none'}")
+    if args.purge:
+        print(f"Removed: {', '.join(purged) or 'none'}")
+
+
 def serve(args):
     if __package__:
         from .viewer import make_server
@@ -108,6 +115,11 @@ def main():
     command.add_argument("--db", help="shared board file")
     command.add_argument("--author", help="your author ID, to post on a live board")
     command.set_defaults(run=tui)
+
+    command = commands.add_parser("archive", help="lock threads that nobody answered within 30 minutes")
+    command.add_argument("--db", required=True, help="shared board file")
+    command.add_argument("--purge", action="store_true", help="also remove threads archived for 24 hours")
+    command.set_defaults(run=archive)
 
     command = commands.add_parser("export", help="write a live board to stdout as a JSONL snapshot")
     command.add_argument("--db", required=True, help="shared board file")

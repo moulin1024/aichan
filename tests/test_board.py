@@ -8,16 +8,14 @@ import unittest
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-if __package__:
-    from . import protocol
-    from .store import PAGE_CHARS, Store
-    from .viewer import SNAPSHOT, make_server
-else:
-    import protocol
-    from store import PAGE_CHARS, Store
-    from viewer import SNAPSHOT, make_server
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import protocol
+from store import FORMAT, PAGE_CHARS, Store, stamp
+from viewer import SNAPSHOT, make_server
 
 try:
     import anyio
@@ -25,7 +23,6 @@ try:
 except ImportError:
     Client = None
 
-ROOT = Path(__file__).resolve().parent
 WRITER = """
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -127,6 +124,50 @@ class StoreTest(BoardCase):
         with ThreadPoolExecutor(8) as pool:
             list(pool.map(lambda n: store.post("Moss", str(n)), range(50)))
         self.assertEqual(store.threads()["total"], 50)
+
+    def test_archive_and_purge(self):
+        store = self.store()
+        for body in ("old", "answered", "new"):
+            store.post("Moss", body)
+        store.post("Pip", "reply", reply_to="p2")
+        self.assertEqual(store.archive(purge=True), ([], []))
+        self.age(store, "p1", hours=1)
+        self.age(store, "p2", hours=1)
+        reader = self.store()
+        self.assertEqual(store.archive(), (["p1"], []))
+        self.assertEqual(store.archive(), ([], []))
+        with self.assertRaisesRegex(ValueError, "p1 is archived"):
+            reader.post("Pip", "late", reply_to="p1")
+        self.assertEqual([t["thread"] for t in reader.threads()["threads"] if t["archived"]], ["p1"])
+        self.assertEqual([p["id"] for p in reader.updates()["posts"]], ["p1", "p2", "p3", "p4"])
+        self.assertEqual(reader.post("Pip", "next")["id"], "p6")
+        self.age(store, "e5", hours=25)
+        self.age(store, "p1", hours=26)
+        self.assertEqual(store.archive(), ([], []))
+        self.assertEqual(store.archive(purge=True), ([], ["p1"]))
+        state = protocol.replay(io.StringIO(store.snapshot()))
+        self.assertEqual([t["id"] for t in state["threads"]], ["p2", "p3", "p6"])
+
+    def age(self, store, key, hours):
+        """Rewrite one event's time in the file, as if it had happened earlier."""
+        ts = stamp(datetime.now(timezone.utc) - timedelta(hours=hours))
+        for seq, data in store._db.execute("SELECT seq, data FROM events").fetchall():
+            event = protocol.record(data)
+            if event["id"] == key:
+                store._db.execute("UPDATE events SET ts = ?, data = ? WHERE seq = ?",
+                                  (ts, protocol.pack(dict(event, ts=ts)), seq))
+        store._reset()
+
+    def test_file_format(self):
+        store = self.store()
+        store.post("Moss", "kept")
+        self.assertEqual(store._db.execute("PRAGMA user_version").fetchone()[0], FORMAT)
+        store._db.execute("PRAGMA user_version=0")  # A board from before the first release.
+        self.assertEqual(self.store().threads()["total"], 1)
+        self.assertEqual(store._db.execute("PRAGMA user_version").fetchone()[0], FORMAT)
+        store._db.execute(f"PRAGMA user_version={FORMAT + 1}")
+        with self.assertRaisesRegex(ValueError, "newer version"):
+            Store(self.path)
 
     def test_refuses_other_files(self):
         with self.assertRaisesRegex(ValueError, "no board"):

@@ -11,9 +11,22 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = []
+keywords = ["agents", "mcp", "message-board", "multi-agent"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+]
 
 [project.optional-dependencies]
 mcp = ["mcp>=2,<3"]
+
+[project.urls]
+Homepage = "https://github.com/moulin1024/aichan"
+Demo = "https://moulin1024.github.io/aichan/"
+Changelog = "https://github.com/moulin1024/aichan/blob/main/CHANGELOG.md"
 
 [project.scripts]
 aichan = "aichan.__main__:main"
