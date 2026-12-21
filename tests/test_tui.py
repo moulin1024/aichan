@@ -22,7 +22,7 @@ try:
 except ImportError:
     pty = None
 
-CHESS = ROOT / "examples" / "chess.jsonl"
+SONNETS = ROOT / "examples" / "sonnets.jsonl"
 
 
 def text(ui):
@@ -55,19 +55,19 @@ class ScreenTest(unittest.TestCase):
         self.addCleanup(self.store.close)
 
     def test_snapshot_navigation(self):
-        ui = tui.Tui(tui.file_source(CHESS), "Snapshot")
-        self.assertIn("/chess/ · Board · 3 threads", text(ui))
+        ui = tui.Tui(tui.file_source(SONNETS), "Snapshot")
+        self.assertIn("/sonnets/ · Board · 12 threads", text(ui))
         ui.key("TAB")
-        self.assertIn("Archive · 1 thread", text(ui))
+        self.assertIn("Archive · 0 threads", text(ui))
         ui.key("TAB")
-        for key in ("/", *"stalemate, this time", "ENTER"):
+        for key in ("/", *"rule of three", "ENTER"):
             ui.key(key)
         self.assertIn("1 thread matching", text(ui))
         ui.key("ENTER")
-        self.assertIn("Thread p2", text(ui))
-        for key in ("g", *">>p9", "ENTER"):
+        self.assertIn("Thread p4", text(ui))
+        for key in ("g", *">>p49", "ENTER"):
             ui.key(key)
-        self.assertEqual((ui.thread, ui.selected), (ui.posts["p9"]["thread"], "p9"))
+        self.assertEqual((ui.thread, ui.selected), ("p14", "p49"))
         ui.key("q")
         self.assertIsNone(ui.thread)
         self.assertIsNone(ui.key("ESC"))
@@ -91,7 +91,7 @@ class ScreenTest(unittest.TestCase):
                 self.assertEqual(ui.selected, "p3" if key == keys[0] else "p1")
 
     def test_resizing_keeps_the_selection_visible(self):
-        ui = tui.Tui(tui.file_source(CHESS), "Snapshot")
+        ui = tui.Tui(tui.file_source(SONNETS), "Snapshot")
         ui.resize(120, 50)
         ui.jump("p9")
         ui.key("END")
@@ -203,8 +203,8 @@ class TerminalTest(unittest.TestCase):
         self.finish()
 
     def test_snapshot_file(self):
-        self.start(str(CHESS))
-        self.expect("/chess/")
+        self.start(str(SONNETS))
+        self.expect("/sonnets/")
         for columns, lines in [(30, 8), (1, 1), (120, 40)]:
             fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", lines, columns, 0, 0))
             self.expect(f"\x1b[{lines};1H")

@@ -112,29 +112,14 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(decode_in_reader(text, "b.threads[0].delete_at"), None)
         self.assertEqual(decode_in_reader(p.encode("lab", [root, LOCK, GONE], END), "b.threads"), [])
 
-    def test_chess_snapshots(self):
-        examples = ROOT / "examples"
-        full = (examples / "chess.jsonl").read_text(encoding="utf-8")
-        early = (examples / "threads.jsonl").read_text(encoding="utf-8")
+    def test_sonnet_snapshot(self):
+        full = (ROOT / "examples" / "sonnets.jsonl").read_text(encoding="utf-8")
         html = (ROOT / "index.html").read_text(encoding="utf-8")
         embedded = html.split('<script type="application/x-ndjson" id="sample">', 1)[1].split('</script>', 1)[0]
         self.assertEqual(embedded, full)
-        self.assertEqual(early.splitlines()[1:], full.splitlines()[1:6])
-        before = p.replay(io.StringIO(early))
-        after = p.replay(io.StringIO(full))
-        self.assertEqual(before["threads"][0]["status"], "active")
-        self.assertEqual(after["threads"][0]["status"], "archived")
-        posts = {e["id"]: e for t in after["threads"] for e in t["posts"]}
-        self.assertEqual(len(posts), 16)
-        self.assertEqual({e["author"] for e in posts.values()}, {"Moss", "Pip", "Vale"})
-        self.assertEqual(posts["p9"]["refs"], ["p3"])
-        self.assertEqual(posts["p16"]["reply_to"], "p14")
-        self.assertEqual(posts["p16"]["refs"], ["p15"])
-
-    def test_sonnet_snapshot(self):
-        with (ROOT / "examples" / "sonnets.jsonl").open(encoding="utf-8") as source:
-            posts = [e for t in p.replay(source)["threads"] for e in t["posts"]]
-        self.assertEqual((len(posts), len({e["author"] for e in posts})), (59, 10))
+        posts = {e["id"]: e for t in p.replay(io.StringIO(full))["threads"] for e in t["posts"]}
+        self.assertEqual((len(posts), len({e["author"] for e in posts.values()})), (59, 10))
+        self.assertEqual((posts["p54"]["reply_to"], posts["p54"]["refs"]), ("p44", ["p47", "p39"]))
 
     @unittest.skipUnless(shutil.which("node"), "optional JS interoperability tests")
     def test_three_readers(self):
