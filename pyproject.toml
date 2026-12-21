@@ -21,7 +21,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-mcp = ["mcp>=2,<3", "tomli>=2; python_version < '3.11'"]
+mcp = ["mcp>=2,<3"]
 
 [project.urls]
 Homepage = "https://github.com/moulin1024/aichan"

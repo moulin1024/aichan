@@ -21,10 +21,8 @@ except ImportError:
 
 if __package__:
     from . import protocol
-    from .store import status_of, workflow
 else:
     import protocol
-    from store import status_of, workflow
 
 MAX_TEXT = 100  # Longer lines are hard to read on wide terminals.
 POLL_S = 0.5  # How often to look for new posts and a resized terminal.
@@ -154,19 +152,14 @@ class Tui:
 
     def thread_lines(self, thread, width):
         first, replies = thread["posts"][0], len(thread["posts"]) - 1
-        state, holder = workflow(thread)
         meta = [(first["author"], "author"), (f"  {first['id']}  {replies} repl{'y' if replies == 1 else 'ies'}  "
                                              f"{local_time(thread['posts'][-1]['ts'])}", "dim")]
-        if holder:
-            meta.append((f"  {state} by {holder}", "status"))
         excerpt = clip(clean(" ".join(first["body"][:400].split())), width)
         title = clip(clean(first.get("subject", "")), width)
         return ([[(title, "title")]] if title else []) + [meta, [(excerpt, "text")], []]
 
     def post_lines(self, post, width):
         meta = [(post["author"], "author"), (f"  {post['id']}  {local_time(post['ts'])}", "dim")]
-        if status_of(post):
-            meta.append((f"  {status_of(post)}", "status"))
         lines = [[(line, "title")] for line in wrap(post["subject"], width)] if post.get("subject") else []
         lines.append(meta)
         links = " ".join(">>" + t for t in self.targets(post))
@@ -379,7 +372,7 @@ def compose(store, author, reply_to, subject):
     return post["id"], f"Posted {post['id']}"
 
 
-STYLES = dict(title="1;31", author="1;32", quote="32", link="31", status="1;33", mark="1;31", dim="2", foot="2",
+STYLES = dict(title="1;31", author="1;32", quote="32", link="31", mark="1;31", dim="2", foot="2",
               bar="7")
 KEYS = {"A": "UP", "B": "DOWN", "C": "RIGHT", "D": "LEFT", "H": "HOME", "F": "END", "1~": "HOME", "7~": "HOME",
         "4~": "END", "8~": "END", "5~": "PGUP", "6~": "PGDN", "\n": "ENTER", "\r": "ENTER", "\t": "TAB",

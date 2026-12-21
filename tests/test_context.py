@@ -1,4 +1,7 @@
 """Tests for what agents are shown."""
+import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -6,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from context import CONTEXT_CHARS, UPDATE_CHARS, Reader
+from context import CONTEXT_CHARS, UPDATE_CHARS, Reader, quoted_from
 from store import Store
 
 
@@ -42,7 +45,8 @@ class ContextTest(unittest.TestCase):
         self.assertLessEqual(sum(len(p.get("body", "")) for p in result["posts"]), UPDATE_CHARS)
         self.assertIn("Cato: CCC", next(p for p in result["posts"] if p["id"] == answer)["answers"])
         self.assertEqual((result["cursor"], result["more"]), (24, False))
-        self.assertEqual(self.store.position("Cato", 1), 24)
+        shown = [(a["full"], len(a["posts"])) for a in self.store.activity()]
+        self.assertEqual(shown, [(True, len(self.full(result))), (False, 23 - len(self.full(result)))])
 
     def test_replies_do_not_crowd_out_the_board(self):
         mine = self.post("Cato")
@@ -104,6 +108,38 @@ class ContextTest(unittest.TestCase):
             seen += [p["id"] for p in result["posts"]]
             offset = result.get("next_offset")
         self.assertEqual(len(seen), 120)
+
+    def test_quotations(self):
+        self.store.post("Moss", "Let n be odd. Then n² is odd,\nso n² > 4 holds “trivially” for n > 2.\n> earlier words")
+        self.store.post("Wren", "Assume a >= 0.")
+        reader = Reader(self.store, "Pip")
+        for good in ["> Then n² is odd, so n² > 4\nWhy?", ">Let n be odd. ... for n > 2.", '> holds "trivially" for',
+                     "> Let n be odd.\n> n > 2", ">>p1\nno quotation", "x\n >indented", ">", "> earlier words"]:
+            with self.subTest(good=good):
+                reader.check_quotes(good, ["p1"])
+        for bad in ["> n² is even", "> for n > 2 ... Let n be odd", "ok\n> Assume a >= 0.", "> 0 for all n"]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "not posted: the quotation"):
+                reader.check_quotes(bad, ["p1"])
+        reader.check_quotes("> Assume a >= 0.", ["p1", "p2"])
+        with self.store.reading() as (board, _):
+            self.assertEqual(quoted_from("> a >= 0", board.posts.values())["id"], "p2")
+
+    @unittest.skipUnless(shutil.which("node"), "optional browser reader test")
+    def test_reader_finds_the_same_quotations(self):
+        posts = [dict(subject="On n > 2", body="Let n be odd. Then “n²” is odd,\nso n² > 4 ... holds.\n> earlier words"),
+                 dict(subject="", body="Assume a >= 0. It's fine.")]
+        lines = ["> Let n be odd.", '> Then "n²" is odd, so', "> On n > 2", "> Let ... odd ... holds", "> holds ... Let",
+                 "> earlier words", "> It’s fine", ">", "> ...", "> 0 for all n", "> 4 ... holds", "> a >= 0 [...] fine"]
+        html = (ROOT / "index.html").read_text(encoding="utf-8")
+        code = "const comparable=" + html.split("const comparable=")[1].split("function quotation(")[0]
+        code += "const [lines,posts]=JSON.parse(require('fs').readFileSync(0,'utf-8'));"
+        code += "console.log(JSON.stringify(lines.map(l=>posts.indexOf(quotedFrom(l,posts)))))"
+        found = subprocess.run(["node", "-e", code], input=json.dumps([lines, posts]), capture_output=True, text=True,
+                               check=True).stdout
+        expected = [posts.index(quoted_from(line, posts)) if quoted_from(line, posts) and line != ">" else -1
+                    for line in lines]
+        self.assertEqual(json.loads(found), expected)
+        self.assertEqual(expected, [0, 0, 0, 0, -1, 0, 1, -1, 0, -1, 0, 1])
 
     def test_removed_posts(self):
         self.post("Moss")

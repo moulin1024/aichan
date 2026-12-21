@@ -54,6 +54,11 @@ def record(line):
     return obj
 
 
+def timer(value):
+    """Check a timer. None means that it never runs out."""
+    return value is None or type(value) is int and 1 <= value <= LIMIT
+
+
 class Board:
     """Board state built one event at a time. A rejected event leaves the state unchanged."""
     BASE = {"v", "board", "type"}
@@ -61,8 +66,9 @@ class Board:
     def __init__(self, header, live=False):
         fields(header, self.BASE | {"as_of", "count", "archive_after_s", "purge_after_s"})
         require(header["type"] == "snapshot", "expected snapshot header")
-        for name in ("count", "archive_after_s", "purge_after_s"):
-            require(type(header[name]) is int and int(name != "count") <= header[name] <= LIMIT, "invalid count or timer")
+        require(type(header["count"]) is int and 0 <= header["count"] <= LIMIT, "invalid count")
+        for name in ("archive_after_s", "purge_after_s"):
+            require(timer(header[name]), "timers must be whole seconds, at least 1, or null for never")
         horizon = clock(header["as_of"])
         self.header = header
         self.horizon = None if live else horizon  # A live board has no capture time yet.
@@ -89,11 +95,13 @@ class Board:
             require(thread and len(thread["posts"]) == 1, "only unanswered topics can expire")
             if kind == "archive":
                 require(thread["status"] == "active", "already archived")
-                require((ts - clock(posts[tid]["ts"])).total_seconds() >= header["archive_after_s"], "early archive")
+                # The timers can change while a board is in use, so the header may differ from those that applied
+                # at the time. No timer is shorter than a second.
+                require((ts - clock(posts[tid]["ts"])).total_seconds() >= 1, "early archive")
                 thread.update(status="archived", archived_at=e["ts"])
             else:
                 require(thread["status"] == "archived", "purge before archive")
-                require((ts - clock(thread["archived_at"])).total_seconds() >= header["purge_after_s"], "early purge")
+                require((ts - clock(thread["archived_at"])).total_seconds() >= 1, "early purge")
                 del threads[tid], posts[tid]
             self.seen[key] = packed
             return
@@ -135,7 +143,7 @@ def replay(lines):
     return {"header": board.header, "threads": list(board.threads.values())}
 
 
-def encode(board, events, as_of, archive_after_s=1800, purge_after_s=86400):
+def encode(board, events, as_of, archive_after_s=None, purge_after_s=None):
     """Serialize and validate. Callers supply event payloads without board or v."""
     events = list(events)
     envelope = dict(v=VERSION, board=board)

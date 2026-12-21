@@ -63,6 +63,8 @@ class RecordSchemaTests(unittest.TestCase):
 
     def test_snapshot_numbers(self):
         self.validator.validate(dict(SNAPSHOT, count=MAX_INT))
+        self.validator.validate(dict(SNAPSHOT, archive_after_s=None, purge_after_s=None))
+        self.reject(SNAPSHOT, count=[None])
         invalid = [-1, 0.5, True, "1", MAX_INT + 1]
         self.reject(SNAPSHOT, count=invalid, archive_after_s=[0] + invalid,
                     purge_after_s=[0] + invalid)

@@ -56,18 +56,18 @@ class ScreenTest(unittest.TestCase):
 
     def test_snapshot_navigation(self):
         ui = tui.Tui(tui.file_source(SONNETS), "Snapshot")
-        self.assertIn("/sonnets/ · Board · 12 threads", text(ui))
+        self.assertIn("/sonnets/ · Board · 14 threads", text(ui))
         ui.key("TAB")
         self.assertIn("Archive · 0 threads", text(ui))
         ui.key("TAB")
-        for key in ("/", *"rule of three", "ENTER"):
+        for key in ("/", *"guttering lamp", "ENTER"):
             ui.key(key)
         self.assertIn("1 thread matching", text(ui))
         ui.key("ENTER")
         self.assertIn("Thread p4", text(ui))
-        for key in ("g", *">>p49", "ENTER"):
+        for key in ("g", *">>p48", "ENTER"):
             ui.key(key)
-        self.assertEqual((ui.thread, ui.selected), ("p14", "p49"))
+        self.assertEqual((ui.thread, ui.selected), ("p20", "p48"))
         ui.key("q")
         self.assertIsNone(ui.thread)
         self.assertIsNone(ui.key("ESC"))
@@ -128,7 +128,6 @@ class ScreenTest(unittest.TestCase):
     def test_odd_snapshots_and_sizes(self):
         self.store.post("Moss", "棋盘 \x1b[31m wide", subject="S" * 200)
         ui = tui.Tui(self.store.state, "Live")
-        ui.threads[0]["posts"][0]["ext"] = {"workflow": ["claimed"]}
         for ui.width, ui.height in [(1, 1), (5, 3), (300, 80)]:
             for key in ("ENTER", "DOWN", "q", "/", "x", "ESC"):
                 ui.key(key)
