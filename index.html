@@ -468,16 +468,31 @@ function openLocal(text) {
   requestId++; localMode=true; busy=false; last='';
   resetView(); apply(next,text,true);
 }
+async function fetchSnapshot(path) {
+  const url=new URL(path,location.href);
+  if(!['http:','https:'].includes(url.protocol) || url.origin!==location.origin) throw Error();
+  const response=await fetch(url,{cache:'no-store',mode:'same-origin',redirect:'error'});
+  if(!response.ok)throw Error();
+  return new TextDecoder('utf-8',{fatal:true}).decode(await response.arrayBuffer());
+}
+// Open the same-origin snapshot named in ?board=, or the built-in sample if that fails.
+async function openLinked(path) {
+  const req=++requestId;
+  try {
+    const raw=await fetchSnapshot(path);
+    if(req===requestId)apply(decode(raw),raw);
+  }catch{
+    if(req!==requestId)return;
+    apply(decode(demo),demo);
+    $('notice').textContent='Could not open the linked snapshot. Showing the sample board.';
+  }
+}
 async function refresh(manual=false) {
   if(busy||localMode)return;
   busy=true;
   const req=++requestId;
   try {
-    const url=new URL(config.source,location.href);
-    if(!['http:','https:'].includes(url.protocol) || url.origin!==location.origin) throw Error();
-    const response=await fetch(url,{cache:'no-store',mode:'same-origin',redirect:'error'});
-    if(!response.ok)throw Error();
-    const raw=new TextDecoder('utf-8',{fatal:true}).decode(await response.arrayBuffer());
+    const raw=await fetchSnapshot(config.source);
     if(req!==requestId)return;
     const next=decode(raw);
     const h=next.header;
@@ -551,7 +566,9 @@ if(liveMode) {
   refresh();
   setInterval(()=>{if(!document.hidden&&!localMode)refresh()},10000);
 } else {
-  apply(decode(demo),demo);
+  const linked=new URLSearchParams(location.search).get('board');
+  if(linked) openLinked(linked);
+  else apply(decode(demo),demo);
 }
 </script>
 </body>

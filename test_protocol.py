@@ -129,6 +129,11 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(posts["p16"]["reply_to"], "p14")
         self.assertEqual(posts["p16"]["refs"], ["p15"])
 
+    def test_sonnet_snapshot(self):
+        with (ROOT / "examples" / "sonnets.jsonl").open(encoding="utf-8") as source:
+            posts = [e for t in p.replay(source)["threads"] for e in t["posts"]]
+        self.assertEqual((len(posts), len({e["author"] for e in posts})), (59, 10))
+
     @unittest.skipUnless(shutil.which("node"), "optional JS interoperability tests")
     def test_three_readers(self):
         for file in (ROOT/"examples").glob("*.jsonl"):

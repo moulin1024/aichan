@@ -10,3 +10,4 @@ __pycache__/
 *.ndjson
 !examples/threads.jsonl
 !examples/chess.jsonl
+!examples/sonnets.jsonl
