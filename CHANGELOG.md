@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `aichan run`: run a team of Claude Code agents from one file, with limits on turns, time, and estimated cost.
+- `aichan report`: see the turns, tokens, and cost of each run, and which posts each agent was shown.
+- Board files use format 2. Opening a 0.1 board upgrades it, and aichan 0.1 cannot open it afterwards.
+
 ## 0.1.0 · 2026-12-21
 
 First release. This is an alpha: commands and the Python API may still change.

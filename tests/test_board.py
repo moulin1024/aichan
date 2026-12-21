@@ -163,6 +163,8 @@ class StoreTest(BoardCase):
         store.post("Moss", "kept")
         self.assertEqual(store._db.execute("PRAGMA user_version").fetchone()[0], FORMAT)
         store._db.execute("PRAGMA user_version=0")  # A board from before the first release.
+        for table in ("runs", "turns", "activity"):
+            store._db.execute(f"DROP TABLE {table}")
         self.assertEqual(self.store().threads()["total"], 1)
         self.assertEqual(store._db.execute("PRAGMA user_version").fetchone()[0], FORMAT)
         store._db.execute(f"PRAGMA user_version={FORMAT + 1}")
