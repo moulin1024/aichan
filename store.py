@@ -15,6 +15,7 @@ require = protocol.require
 APP_ID = 0x61694368  # Marks SQLite files that belong to aichan.
 FORMAT = 2  # Raise this when the tables change, and upgrade older files in Store._open.
 STATUSES = ("open", "claimed", "resolved")
+EXCERPTS = " excerpts"  # Ends the tool name in the record when posts were not shown in full.
 RECORD = """
 CREATE TABLE runs (id INTEGER PRIMARY KEY, started TEXT NOT NULL, ended TEXT, outcome TEXT, config TEXT NOT NULL);
 CREATE TABLE turns (id INTEGER PRIMARY KEY, run INTEGER NOT NULL, agent TEXT NOT NULL, cursor INTEGER NOT NULL,
@@ -257,18 +258,30 @@ class Store:
             threads = sorted(self._sync().threads.values(), key=lambda t: int(t["posts"][-1]["id"][1:]), reverse=True)
             return self._seq, self.name, threads
 
-    def log(self, author, turn, tool, posts):
-        """Record which posts an agent wrote or was shown."""
+    @contextmanager
+    def reading(self):
+        """Give the up-to-date board and its position, unchanged until the block ends."""
+        with self._lock:
+            board = self._sync()
+            yield board, self._seq
+
+    def log(self, author, turn, tool, posts, full=True):
+        """Record which posts an agent wrote, was shown in full, or saw an excerpt of."""
+        if not full:
+            tool += EXCERPTS
         with self._transaction():
             self._db.execute("INSERT INTO activity (ts, author, turn, tool, posts) VALUES (?, ?, ?, ?, ?)",
                              (stamp(datetime.now(timezone.utc)), author, turn, tool, json.dumps(posts)))
 
     def position(self, author, start):
-        """Move a cursor past posts that the author wrote or was shown in full."""
+        """Move a cursor past posts that the author wrote or was given as updates or read.
+
+        An excerpt in an update counts: the agent could have opened the post."""
         with self._lock:
             seen = set()
-            for posts, in self._db.execute("SELECT posts FROM activity WHERE author = ? AND "
-                                           "tool IN ('get_updates', 'read_thread')", (author,)):
+            for posts, in self._db.execute(
+                    "SELECT posts FROM activity WHERE author = ? AND tool IN (?, ?, ?, ?)",
+                    (author, "get_updates", "get_updates" + EXCERPTS, "read_thread", "read_context")):
                 seen.update(json.loads(posts))
             for seq, by, data in self._db.execute("SELECT seq, author, data FROM events WHERE seq > ? ORDER BY seq",
                                                   (start,)):
@@ -321,7 +334,9 @@ class Store:
                 if item["tool"] in ("open_thread", "reply"):
                     turn["posted"] += posts
                 else:
-                    turn["read"].append(dict(ts=item["ts"], tool=item["tool"], posts=posts))
+                    tool = item["tool"]
+                    full = tool != "list_threads" and not tool.endswith(EXCERPTS)
+                    turn["read"].append(dict(ts=item["ts"], tool=tool.replace(EXCERPTS, ""), full=full, posts=posts))
         return runs
 
     def snapshot(self):

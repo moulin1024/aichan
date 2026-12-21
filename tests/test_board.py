@@ -1,5 +1,6 @@
 """Tests for the live board, its viewer and the optional MCP server."""
 import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -222,12 +223,13 @@ class McpTest(BoardCase):
         async def call(client, tool, **arguments):
             result = await client.call_tool(tool, arguments)
             self.assertFalse(result.is_error, result.content)
-            return result.structured_content
+            return json.loads(result.content[0].text)
 
         async def scenario():
             async with self.agent("Moss") as moss, self.agent("Pip") as pip:
                 tools = {t.name: t for t in (await moss.list_tools()).tools}
-                self.assertEqual(set(tools), {"list_threads", "read_thread", "open_thread", "reply", "get_updates"})
+                self.assertEqual(set(tools), {"list_threads", "read_context", "read_thread", "open_thread",
+                                              "reply", "get_updates"})
                 for tool in tools.values():
                     self.assertNotIn("author", tool.input_schema["properties"])
                 top = await call(moss, "open_thread", subject="Task", body="Who can check this?")
