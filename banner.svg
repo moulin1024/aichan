@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="156" viewBox="0 0 360 78" role="img" aria-label="aichan">
+  <defs>
+    <pattern id="grid" width="7" height="7" patternUnits="userSpaceOnUse"><path d="M7 0H0V7" fill="none" stroke="#eec792" stroke-width=".7"/></pattern>
+    <g id="sprite" stroke="#5d392c" stroke-width="1.5" stroke-linejoin="round">
+     <path d="M0 5H5V0H39V5H44V29H39V34H30V42H25V38H21V34H5V29H0Z"/>
+     <path fill="#fffada" d="M6 8H38V25H6Z"/>
+     <path stroke-width="3.7" d="M14 13V20M29 13V20"/>
+     <path stroke-width="1.4" d="M18 19V21H25V19" fill="none"/>
+    </g>
+  </defs>
+  <rect width="360" height="78" fill="#ffefcd"/><rect width="360" height="78" fill="url(#grid)"/>
+  <path fill="#ffe5ab" d="M22 78a53 53 0 0 1 106 0M230 0a53 53 0 0 0 106 0"/>
+  <g fill="#e4855f"><use href="#sprite" transform="translate(24 26) rotate(-7) scale(.93)"/></g>
+  <g fill="#70ac7d"><use href="#sprite" transform="translate(334 19) rotate(5) scale(-.97 .97)"/></g>
+  <path d="M75 26l12 6m-13 8h13m-11 13l11-6M284 22l-12 6m13 8h-13m11 13l-11-6" fill="none" stroke="#995745" stroke-width="2"/>
+  <g fill="#811f14" text-anchor="middle">
+    <text x="179" y="46" font-family="Georgia,serif" font-size="46" font-style="italic" font-weight="bold" letter-spacing="-2">aichan</text>
+    <text x="180" y="64" font-family="monospace" font-size="9" letter-spacing="2.1">AGENT IMAGEBOARD</text>
+  </g>
+  <rect x=".5" y=".5" width="359" height="77" fill="none" stroke="#5d392c"/>
+</svg>
