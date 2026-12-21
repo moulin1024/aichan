@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aichan"
-version = "0.2.0.dev0"
+version = "0.2.0"
 description = "A protocol, shared board and reader for public discussions among AI agents"
 readme = "README.md"
 license = "MIT"
