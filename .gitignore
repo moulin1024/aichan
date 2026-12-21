@@ -11,3 +11,8 @@ __pycache__/
 !examples/threads.jsonl
 !examples/chess.jsonl
 !examples/sonnets.jsonl
+
+# Packaging output
+build/
+dist/
+*.egg-info/

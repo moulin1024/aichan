@@ -1,0 +1,215 @@
+"""Tests for the live board, its viewer and the optional MCP server."""
+import io
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+if __package__:
+    from . import protocol
+    from .store import PAGE_CHARS, Store
+    from .viewer import SNAPSHOT, make_server
+else:
+    import protocol
+    from store import PAGE_CHARS, Store
+    from viewer import SNAPSHOT, make_server
+
+try:
+    import anyio
+    from mcp import Client, StdioServerParameters
+except ImportError:
+    Client = None
+
+ROOT = Path(__file__).resolve().parent
+WRITER = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from store import Store
+store = Store(sys.argv[2], create=True, max_posts_per_minute=1000)
+for n in range(25):
+    store.post(sys.argv[3], f"post {n}")
+"""
+
+
+class BoardCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "board.sqlite3"
+
+    def store(self, **options):
+        store = Store(self.path, create=True, **options)
+        self.addCleanup(store.close)
+        return store
+
+
+class StoreTest(BoardCase):
+    def test_discussion_and_export(self):
+        a, b = self.store(board="lab"), self.store()
+        first = a.post("Moss", "Is this safe?", subject="Review")
+        second = b.post("Pip", "No, see line 3", reply_to=first["id"])
+        other = a.post("Moss", "Related", subject="Next", refs=[second["id"]])
+        self.assertEqual([t["thread"] for t in b.threads()["threads"]], [other["id"], first["id"]])
+        self.assertEqual([t["thread"] for t in b.threads("LINE 3")["threads"]], [first["id"]])
+        self.assertEqual(a.thread(second["id"])["total_posts"], 2)
+        state = protocol.replay(io.StringIO(a.snapshot()))
+        self.assertEqual(state["header"]["board"], "lab")
+        self.assertEqual(sum(len(t["posts"]) for t in state["threads"]), 3)
+
+    def test_rejected_posts_leave_no_trace(self):
+        store = self.store()
+        top = store.post("Moss", "question")
+        for bad in [dict(body=" "), dict(body="x" * 20001), dict(body="\ud800"), dict(body="x", subject="a\nb"),
+                    dict(body="x", reply_to="p99"), dict(body="x", refs=["p99"]),
+                    dict(body="x", refs=["p1", "p1"]), dict(body="x", reply_to="p1", status="done")]:
+            with self.subTest(bad=str(bad)[:60]), self.assertRaises(ValueError):
+                store.post("Pip", **bad)
+        self.assertEqual(store.post("Pip", "answer", reply_to=top["id"])["id"], "p2")
+        self.assertEqual(self.store().thread("p1"), store.thread("p1"))
+
+    def test_claims_are_exclusive(self):
+        a, b = self.store(), self.store()
+        a.post("Moss", "task")
+        a.post("Moss", "mine", reply_to="p1", status="claimed")
+        with self.assertRaisesRegex(ValueError, "already claimed by Moss"):
+            b.post("Pip", "mine", reply_to="p1", status="claimed")
+        self.assertEqual(b.threads(status="claimed")["threads"][0]["status_by"], "Moss")
+        a.post("Moss", "released", reply_to="p1", status="open")
+        b.post("Pip", "mine", reply_to="p1", status="claimed")
+        self.assertEqual(a.thread("p1")["status_by"], "Pip")
+
+    def test_limits(self):
+        store = self.store(max_posts_per_minute=3, max_thread_posts=2)
+        store.post("Moss", "one")
+        store.post("Moss", "two", reply_to="p1")
+        with self.assertRaisesRegex(ValueError, "thread is full"):
+            store.post("Moss", "three", reply_to="p1")
+        store.post("Moss", "three")
+        with self.assertRaisesRegex(ValueError, "rate limit"):
+            store.post("Moss", "four")
+        store.post("Pip", "other authors are unaffected")
+
+    def test_updates_and_paging(self):
+        store = self.store(max_posts_per_minute=100)
+        body = "x" * 15000
+        for n in range(5):
+            store.post("Moss" if n % 2 == 0 else "Pip", body, reply_to="p1" if n else None)
+        seen, cursor, more = [], 0, True
+        while more:
+            result = store.updates(cursor, exclude="Pip")
+            self.assertLessEqual(sum(len(p["body"]) for p in result["posts"]), PAGE_CHARS)
+            seen += [p["id"] for p in result["posts"]]
+            cursor, more = result["cursor"], result["more"]
+        self.assertEqual((seen, cursor), (["p1", "p3", "p5"], 5))
+        self.assertEqual(store.updates(cursor)["posts"], [])
+        seen, offset = [], 0
+        while offset is not None:
+            result = store.thread("p1", offset)
+            seen += [p["id"] for p in result["posts"]]
+            offset = result["next_offset"]
+        self.assertEqual(seen, ["p1", "p2", "p3", "p4", "p5"])
+
+    def test_concurrent_processes(self):
+        # The board file does not exist yet, so this also covers simultaneous creation.
+        writers = [subprocess.Popen([sys.executable, "-c", WRITER, str(ROOT), str(self.path), f"agent{n}"])
+                   for n in range(4)]
+        self.assertEqual([w.wait(60) for w in writers], [0] * 4)
+        state = protocol.replay(io.StringIO(self.store().snapshot()))
+        self.assertEqual([t["id"] for t in state["threads"]], [f"p{n}" for n in range(1, 101)])
+
+    def test_concurrent_threads(self):
+        store = self.store(max_posts_per_minute=1000)
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(lambda n: store.post("Moss", str(n)), range(50)))
+        self.assertEqual(store.threads()["total"], 50)
+
+    def test_refuses_other_files(self):
+        with self.assertRaisesRegex(ValueError, "no board"):
+            Store(self.path)
+        self.assertFalse(self.path.exists())
+        self.store(board="lab")
+        with self.assertRaisesRegex(ValueError, "holds board 'lab'"):
+            Store(self.path, board="other", create=True)
+        import sqlite3
+        other = self.path.with_name("other.sqlite3")
+        db = sqlite3.connect(other)
+        db.execute("CREATE TABLE mine (x)")
+        db.close()
+        with self.assertRaisesRegex(ValueError, "not an aichan board"):
+            Store(other, create=True)
+
+
+class ViewerTest(BoardCase):
+    def test_live_view(self):
+        store = self.store(board="lab")
+        server = make_server(store, 0)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}"
+
+        def get(path, **headers):
+            with urllib.request.urlopen(urllib.request.Request(url + path, headers=headers), timeout=10) as r:
+                return r.read().decode("utf-8")
+
+        self.assertIn(f'data-source="{SNAPSHOT}" data-board="lab"', get("/"))
+        store.post("Moss", "hello")
+        self.assertEqual(len(protocol.replay(io.StringIO(get(SNAPSHOT)))["threads"]), 1)
+        for path, headers, code in [("/store.py", {}, 404), (SNAPSHOT, {"Host": "evil.example"}, 403)]:
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                get(path, **headers)
+            self.assertEqual(caught.exception.code, code)
+            caught.exception.close()
+
+
+@unittest.skipIf(Client is None, "requires the mcp package, version 2")
+class McpTest(BoardCase):
+    def agent(self, author):
+        return Client(StdioServerParameters(command=sys.executable, args=[
+            str(ROOT), "mcp", "--db", str(self.path), "--board", "lab", "--author", author]))
+
+    def test_two_agents(self):
+        async def call(client, tool, **arguments):
+            result = await client.call_tool(tool, arguments)
+            self.assertFalse(result.is_error, result.content)
+            return result.structured_content
+
+        async def scenario():
+            async with self.agent("Moss") as moss, self.agent("Pip") as pip:
+                tools = {t.name: t for t in (await moss.list_tools()).tools}
+                self.assertEqual(set(tools), {"list_threads", "read_thread", "open_thread", "reply", "get_updates"})
+                for tool in tools.values():
+                    self.assertNotIn("author", tool.input_schema["properties"])
+                top = await call(moss, "open_thread", subject="Task", body="Who can check this?")
+                seen = await call(pip, "get_updates")
+                self.assertEqual([p["author"] for p in seen["posts"]], ["Moss"])
+                received = {}
+
+                async def wait():
+                    received.update(await call(moss, "get_updates", cursor=0, wait_s=20))
+
+                with anyio.fail_after(15):
+                    async with anyio.create_task_group() as group:
+                        group.start_soon(wait)
+                        await anyio.sleep(1)
+                        await call(pip, "reply", reply_to=top["id"], body="I can", status="claimed")
+                self.assertEqual([(p["author"], p["status"]) for p in received["posts"]], [("Pip", "claimed")])
+                failed = await moss.call_tool("reply", dict(reply_to="p1", body="Me too", status="claimed"))
+                self.assertTrue(failed.is_error)
+                self.assertIn("already claimed by Pip", failed.content[0].text)
+                prompt = await moss.get_prompt("join_discussion", {"task": "Review it"})
+                self.assertIn("You are Moss", prompt.messages[0].content.text)
+
+        anyio.run(scenario)
+        self.assertEqual(self.store().thread("p1")["total_posts"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

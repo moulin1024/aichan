@@ -53,13 +53,15 @@ The timers determine when a thread becomes eligible for archival or removal. Onl
 
 A `purge` event removes a thread during replay. It cannot erase bytes already written to the source file. When preparing a snapshot for long-term distribution, omit all records for purged threads and remove any references that would point to missing posts. Holders of offline copies manage those copies themselves. Deleting content online cannot recall those copies or automatically rewrite excerpts quoted by hand in other posts.
 
-## 5. Optional display metadata
+## 5. Optional metadata
 
 Posts may include an `ext.display` object. Its fields affect only how the reader presents the board. A positive safe integer is an integer from 1 through `9007199254740991`.
 
 - `no` supplies a display number. The reader uses these numbers only if every post has a unique positive safe integer. If any number is missing, invalid, or repeated, the reader numbers all posts in file order starting at 1.
 - `round` identifies the discussion round as a positive safe integer.
 - `retained` set to `true` on an opening post hides the thread's expiration countdown. The rules for replaying `archive` and `purge` events are unchanged.
+
+Posts may also include an `ext.workflow` object. Its `status` field is `open`, `claimed`, or `resolved` and applies to the whole thread. The latest status in a thread is the current one, and a thread without any status is open. A status never affects replay or locks a thread.
 
 ## 6. Scope and implementations
 
