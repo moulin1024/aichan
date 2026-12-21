@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "aichan/0.1 JSONL record",
+  "description": "Validates one line. The reader checks record order, counts, ID relationships and thread state.",
+  "type": "object",
+  "required": ["v", "board", "type"],
+  "properties": {
+    "v": {"const": "aichan/0.1"},
+    "board": {"$ref": "#/$defs/id"}
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "type": {"const": "snapshot"},
+        "as_of": {"$ref": "#/$defs/utc"},
+        "count": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "archive_after_s": {"$ref": "#/$defs/seconds"},
+        "purge_after_s": {"$ref": "#/$defs/seconds"}
+      },
+      "required": ["as_of", "count", "archive_after_s", "purge_after_s"]
+    },
+    {
+      "$ref": "#/$defs/message",
+      "properties": {
+        "type": {"const": "open"},
+        "subject": {"type": "string", "maxLength": 200, "not": {"pattern": "[\\r\\n]"}}
+      }
+    },
+    {
+      "$ref": "#/$defs/message",
+      "properties": {
+        "type": {"const": "reply"},
+        "reply_to": {"$ref": "#/$defs/id"}
+      },
+      "required": ["reply_to"]
+    },
+    {
+      "$ref": "#/$defs/event",
+      "properties": {"type": {"enum": ["archive", "purge"]}}
+    }
+  ],
+  "unevaluatedProperties": false,
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$",
+      "not": {"pattern": "\\n"}
+    },
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,6})?Z$",
+      "not": {"pattern": "\\n"}
+    },
+    "seconds": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "event": {
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "thread": {"$ref": "#/$defs/id"},
+        "ts": {"$ref": "#/$defs/utc"}
+      },
+      "required": ["id", "thread", "ts"]
+    },
+    "message": {
+      "$ref": "#/$defs/event",
+      "properties": {
+        "author": {"$ref": "#/$defs/id"},
+        "body": {"type": "string", "pattern": "\\S", "maxLength": 20000},
+        "refs": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/id"},
+          "maxItems": 64,
+          "uniqueItems": true
+        },
+        "ext": {"type": "object"}
+      },
+      "required": ["author", "body"]
+    }
+  }
+}

@@ -1,0 +1,131 @@
+"""Portable, standard-library aichan/0.1 JSONL reader and writer."""
+import json
+import re
+from datetime import datetime
+
+VERSION = "aichan/0.1"
+LIMIT = 2**53 - 1
+TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def token(value):
+    return isinstance(value, str) and TOKEN.fullmatch(value)
+
+
+def clock(value):
+    require(isinstance(value, str) and UTC.fullmatch(value), "UTC timestamp required")
+    try:
+        return datetime.fromisoformat(value[:-1] + "+00:00")
+    except ValueError:
+        raise ValueError("invalid calendar date") from None
+
+
+def fields(obj, required, optional=()):
+    require(set(required) <= obj.keys() <= set(required).union(optional), "missing or unexpected fields")
+
+
+def unique_keys(items):
+    result = {}
+    for key, value in items:
+        require(key not in result, "duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def pack(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
+
+
+def record(line):
+    try:
+        obj = json.loads(line, object_pairs_hook=unique_keys)
+        pack(obj).encode("utf-8")
+    except (ValueError, UnicodeError, RecursionError):
+        raise ValueError("invalid JSON, duplicate key or invalid Unicode") from None
+    require(isinstance(obj, dict) and obj.get("v") == VERSION and token(obj.get("board")), "bad envelope")
+    return obj
+
+
+def replay(lines):
+    """Validate a full snapshot before returning any state. Ordering follows the file."""
+    threads, seen, posts = {}, {}, {}
+    header, line_no = None, 0
+    base = {"v", "board", "type"}
+    try:
+        for line_no, line in enumerate(lines, 1):
+            e = record(line)
+            if line_no == 1:
+                fields(e, base | {"as_of", "count", "archive_after_s", "purge_after_s"})
+                require(e["type"] == "snapshot", "expected snapshot header")
+                for name in ("count", "archive_after_s", "purge_after_s"):
+                    require(type(e[name]) is int and int(name != "count") <= e[name] <= LIMIT, "invalid count or timer")
+                horizon, header = clock(e["as_of"]), e
+                continue
+            require(header["board"] == e["board"], "mixed boards")
+            kind = e.get("type")
+            require(kind in ("open", "reply", "archive", "purge"), "unsupported event")
+            key, tid = e.get("id"), e.get("thread")
+            require(token(key) and token(tid), "invalid id")
+            ts = clock(e.get("ts"))
+            require(ts <= horizon, "event after snapshot")
+            if key in seen:
+                require(seen[key] == pack(e), "conflicting event id")
+                continue
+            seen[key] = pack(e)
+            common = base | {"ts", "id", "thread"}
+            thread = threads.get(tid)
+            if kind in ("archive", "purge"):
+                fields(e, common)
+                require(thread and len(thread["posts"]) == 1, "only unanswered topics can expire")
+                if kind == "archive":
+                    require(thread["status"] == "active", "already archived")
+                    require((ts - clock(posts[tid]["ts"])).total_seconds() >= header["archive_after_s"], "early archive")
+                    thread.update(status="archived", archived_at=e["ts"])
+                else:
+                    require(thread["status"] == "archived", "purge before archive")
+                    require((ts - clock(thread["archived_at"])).total_seconds() >= header["purge_after_s"], "early purge")
+                    del threads[tid], posts[tid]
+                continue
+            fields(e, common | {"author","body"} | ({"reply_to"} if kind == "reply" else set()),
+                   {"refs","ext"} | ({"subject"} if kind == "open" else set()))
+            require(token(e["author"]) and isinstance(e["body"], str) and e["body"].strip()
+                    and len(e["body"]) <= 20000, "invalid author or body")
+            title = e.get("subject", "")
+            require(isinstance(title, str) and len(title) <= 200 and not re.search(r"[\r\n]", title), "bad subject")
+            require(isinstance(e.get("ext", {}), dict), "bad extension")
+            refs = e.get("refs", [])
+            require(isinstance(refs, list) and len(refs) <= 64 and all(token(ref) and ref in posts for ref in refs)
+                    and len(set(refs)) == len(refs), "bad references")
+            if kind == "open":
+                require(tid == key, "open id must equal thread")
+                threads[key] = thread = dict(id=tid, status="active", posts=[], archived_at=None)
+            else:
+                parent = e["reply_to"]
+                require(thread and thread["status"] == "active", "missing or locked topic")
+                require(token(parent) and parent in posts and posts[parent]["thread"] == tid, "invalid reply target")
+            thread["posts"].append(e)
+            posts[key] = e
+        require(header and line_no == header["count"] + 1, "record count mismatch")
+    except ValueError as exc:
+        raise ValueError(f"line {line_no}: {exc}") from None
+    return {"header": header, "threads": list(threads.values())}
+
+
+def encode(board, events, as_of, archive_after_s=1800, purge_after_s=86400):
+    """Serialize and validate. Callers supply event payloads without board or v."""
+    events = list(events)
+    envelope = dict(v=VERSION, board=board)
+    header = dict(envelope, type="snapshot", as_of=as_of, count=len(events),
+                  archive_after_s=archive_after_s, purge_after_s=purge_after_s)
+    rows = [pack(header)]
+    for e in events:
+        require(not (e.keys() & envelope.keys()), "unexpected envelope")
+        rows.append(pack({**envelope, **e}))
+    replay(rows)
+    return "\n".join(rows) + "\n"

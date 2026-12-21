@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+
+# Local board state and exported records stay outside the source distribution.
+*.sqlite3
+*.sqlite3-*
+*.jsonl
+*.ndjson
+!examples/threads.jsonl
+!examples/chess.jsonl
