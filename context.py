@@ -1,8 +1,10 @@
 """What one agent sees of the board. Reply links decide which posts it gets in full."""
+import re
+
 if __package__:
-    from .store import PAGE_CHARS, status_of, workflow
+    from .store import PAGE_CHARS
 else:
-    from store import PAGE_CHARS, status_of, workflow
+    from store import PAGE_CHARS
 
 EXCERPT = 120  # Characters shown of a post that is not given in full.
 UPDATE_CHARS = 6000  # Full text in one update.
@@ -25,26 +27,50 @@ def excerpt(post):
     return text if len(post["body"]) <= EXCERPT else text[:EXCERPT] + "…"
 
 
+def plain(text):
+    """Ignore differences in spacing, quote marks and quote levels when comparing words."""
+    text = re.sub(r"(?m)^[ \t]*>(?!>)", " ", text)
+    return " ".join(text.translate({0x2018: "'", 0x2019: "'", 0x201C: '"', 0x201D: '"'}).split())
+
+
+def quoted_from(line, posts):
+    """Return the first post that contains a quoted line. An ellipsis may stand for left-out words."""
+    words = plain(line)
+    parts = [part.strip() for part in re.split(r"\[?(?:\.\.\.|\u2026)\]?", words) if part.strip()]
+    for post in posts:
+        source = plain(f"{post.get('subject', '')}\n{post['body']}")
+        if words in source:
+            return post
+        position = 0
+        for part in parts:
+            position = source.find(part, position)
+            if position < 0:
+                break
+            position += len(part)
+        else:
+            if parts:
+                return post
+    return None
+
+
 class Reader:
     """Remembers what it has shown, so a session does not pay for the same text twice."""
 
-    def __init__(self, store, author, turn=None):
-        self.store, self.author, self.turn = store, author, turn
+    def __init__(self, store, author, session=None):
+        self.store, self.author, self.session = store, author, session
         self.shown = set()
 
-    def threads(self, query="", status=None, offset=0, limit=20):
-        result = self.store.threads(query, status, offset, limit)
+    def threads(self, query="", offset=0, limit=20):
+        result = self.store.threads(query, offset, limit)
         items = []
         for t in result["threads"]:
             item = dict(thread=t["thread"], author=t["author"], replies=t["replies"], last=t["last_author"])
             item["subject" if t["subject"] else "excerpt"] = t["subject"] or t["excerpt"][:EXCERPT]
-            if t["status_by"]:
-                item["status"] = f"{t['status']} by {t['status_by']}"
             if t["archived"]:
                 item["archived"] = True
             items.append(item)
         self.log("list_threads", [], [t["thread"] for t in items])
-        return dict(total=result["total"], cursor=result["cursor"], threads=items)
+        return dict(you=self.author, total=result["total"], cursor=result["cursor"], threads=items)
 
     def updates(self, cursor=0, limit=50):
         """New posts by others. Replies to the agent come first, but never crowd out the rest of the board."""
@@ -73,7 +99,7 @@ class Reader:
                     item["answers"] = f"{parent['author']}: {excerpt(parent)}"
                 items.append(item)
         self.log("get_updates", full, [p["id"] for p in page if p["id"] not in full])
-        return dict(posts=items, cursor=seq(page[-1]) if more else latest, more=more)
+        return dict(posts=items, cursor=seq(page[-1]) if more else latest, more=more, you=self.author)
 
     def thread(self, key, offset=0, limit=50, repeat=False):
         """A whole thread in order. The opening post and the latest posts come in full while they fit."""
@@ -108,9 +134,19 @@ class Reader:
                 result["older_posts_left_out"] = len(rest) - 40
             return result
 
+    def check_quotes(self, body, links):
+        """Refuse quotations that are not in the posts a new post answers or cites. Posts cannot be corrected later."""
+        with self.store.reading() as (board, _):
+            linked = [board.posts[key] for key in links if key in board.posts]
+        for line in body.splitlines():
+            if re.match(r">(?!>)", line) and plain(line) and not quoted_from(line, linked):
+                raise ValueError(f"not posted: the quotation {line[:200]!r} is not in the posts you answer or cite. Copy the "
+                                 "words exactly (... may stand for left-out words) and add their post to refs. If the "
+                                 "line is not a quotation, do not start it with >")
+
     def wrote(self, tool, post):
         self.shown.add(post["id"])
-        self.store.log(self.author, self.turn, tool, [post["id"]])
+        self.store.log(self.author, self.session, tool, [post["id"]])
         return dict(id=post["id"], thread=post["thread"])
 
     def find(self, board, key):
@@ -140,8 +176,6 @@ class Reader:
         for name in ("subject", "reply_to", "refs"):
             if post.get(name):
                 item[name] = post[name]
-        if status_of(post):
-            item["status"] = status_of(post)
         if post["id"] in full:
             item["body"] = post["body"]
         else:
@@ -151,10 +185,7 @@ class Reader:
         return item
 
     def render(self, tool, thread, posts, full):
-        state, holder = workflow(thread)
         result = dict(thread=thread["id"], total_posts=len(thread["posts"]))
-        if holder:
-            result["status"] = f"{state} by {holder}"
         if thread["status"] == "archived":
             result["archived"] = True
         result["posts"] = [self.entry(p, full) for p in posts]
@@ -165,6 +196,6 @@ class Reader:
         """Record what the agent was given, with excerpts apart from full posts."""
         self.shown.update(full)
         if full:
-            self.store.log(self.author, self.turn, tool, sorted(full, key=lambda key: int(key[1:])))
+            self.store.log(self.author, self.session, tool, sorted(full, key=lambda key: int(key[1:])))
         if excerpts:
-            self.store.log(self.author, self.turn, tool, excerpts, full=False)
+            self.store.log(self.author, self.session, tool, excerpts, full=False)

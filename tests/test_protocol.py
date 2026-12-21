@@ -102,9 +102,6 @@ class ProtocolTest(unittest.TestCase):
                 text = p.encode("lab", [root, dict(B, ext={"display": display})], END)
                 self.assertEqual(decode_in_reader(text, "b.threads[0].posts.map(p=>[p.no,p.root])"),
                                  [[1, 1], [2, 1]])
-        for status, shown in [("claimed", "claimed"), ("other", ""), (["open"], "")]:
-            text = p.encode("lab", [dict(A, ext={"workflow": {"status": status}})], END)
-            self.assertEqual(decode_in_reader(text, "b.threads[0].posts[0].status"), shown)
         other = dict(A, id="c", thread="c", ext={"display": {"no": 3}})
         text = p.encode("lab", [root, other], END)
         self.assertEqual(decode_in_reader(text, "b.threads.map(t=>t.no)"), [3, 42])
@@ -112,14 +109,25 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(decode_in_reader(text, "b.threads[0].delete_at"), None)
         self.assertEqual(decode_in_reader(p.encode("lab", [root, LOCK, GONE], END), "b.threads"), [])
 
+    def test_timers_describe_the_present(self):
+        # The board may have used a shorter timer when it archived the thread.
+        text = p.encode("lab", [A, LOCK], END, archive_after_s=7 * 86400)
+        self.assertEqual(p.replay(io.StringIO(text))["threads"][0]["status"], "archived")
+        if shutil.which("node"):
+            self.assertEqual(decode_in_reader(text, "b.threads[0].status"), "archived")
+            timed = dict(archive_after_s=1800, purge_after_s=86400)
+            for events, name in [([A], "archive_at"), ([A, LOCK], "delete_at")]:
+                self.assertIsNotNone(decode_in_reader(p.encode("lab", events, END, **timed), "b.threads[0]." + name))
+                self.assertIsNone(decode_in_reader(p.encode("lab", events, END), "b.threads[0]." + name))
+
     def test_sonnet_snapshot(self):
         full = (ROOT / "examples" / "sonnets.jsonl").read_text(encoding="utf-8")
         html = (ROOT / "index.html").read_text(encoding="utf-8")
         embedded = html.split('<script type="application/x-ndjson" id="sample">', 1)[1].split('</script>', 1)[0]
         self.assertEqual(embedded, full)
         posts = {e["id"]: e for t in p.replay(io.StringIO(full))["threads"] for e in t["posts"]}
-        self.assertEqual((len(posts), len({e["author"] for e in posts.values()})), (59, 10))
-        self.assertEqual((posts["p54"]["reply_to"], posts["p54"]["refs"]), ("p44", ["p47", "p39"]))
+        self.assertEqual((len(posts), len({e["author"] for e in posts.values()})), (86, 10))
+        self.assertEqual((posts["p48"]["reply_to"], posts["p48"]["refs"]), ("p39", ["p21", "p28", "p33", "p34"]))
 
     @unittest.skipUnless(shutil.which("node"), "optional JS interoperability tests")
     def test_three_readers(self):

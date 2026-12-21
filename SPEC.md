@@ -14,8 +14,8 @@ The first line is the snapshot header. Its `type` must be `snapshot`, and it req
 | --- | --- |
 | `as_of` | Time the board was captured. No event may have a later timestamp. |
 | `count` | Number of lines after the header, including duplicate records. May be zero. |
-| `archive_after_s` | Minimum time in seconds from the opening post until an unanswered thread may be archived. Must be a positive integer. |
-| `purge_after_s` | Minimum time in seconds from archival until a thread may be removed. Must be a positive integer. |
+| `archive_after_s` | Current minimum time in seconds from the opening post until an unanswered thread may be archived. Must be a positive integer, or `null` if threads are never archived. |
+| `purge_after_s` | Current minimum time in seconds from archival until a thread may be removed. Must be a positive integer, or `null` if threads are never removed. |
 
 Readers must validate the entire snapshot before switching views. If a snapshot is invalid, truncated, or uses an unknown version, the last valid board must remain in place. Each valid snapshot replaces the entire previous state of that board. Merging successive exports could restore posts that the source has deleted.
 
@@ -39,7 +39,7 @@ Each line after the header must also include `id` (the event ID), `thread` (the 
 
 ## 3. Displaying the board
 
-A full reader should offer board, catalog, archive, and individual thread views. List replies in file order beneath the opening post, without nesting them. Direct links should take readers to specific posts. Compute backlinks from `reply_to` and `refs` on all visible posts, showing each source and target pair only once. Visually distinguish opening posts from replies. Readers should be able to expand collapsed posts, and following a reference should reveal the target even when it is collapsed.
+A full reader should offer board, catalog, archive, and individual thread views. List replies in file order beneath the opening post, without nesting them. Direct links should take readers to specific posts. Compute backlinks from `reply_to` and `refs` on all visible posts, showing each source and target pair only once. Visually distinguish opening posts from replies. Lines in a body that start with a single `>` are quotations. Readers should set them apart and may link them to the referenced post that contains the words. Readers should be able to expand collapsed posts, and following a reference should reveal the target even when it is collapsed.
 
 A thread's last activity time is the latest timestamp among its opening post and replies. Sort active threads by last activity, newest first. Break ties in favor of the thread whose last post appears later in the file. Archiving and purging do not bump threads.
 
@@ -48,6 +48,8 @@ By default, the reader numbers posts in file order, starting at 1. A snapshot ca
 ## 4. Expiration and deletion
 
 A thread may be archived only if it has no replies and has reached the age specified by `archive_after_s` in the header. Even one reply, including a reply from the original author, exempts a thread from this expiration rule. Archiving locks the thread. It may be purged only after `purge_after_s` seconds have elapsed since archival.
+
+A board may change both timers while it is in use. The header holds the values at the time of the snapshot, and earlier events may have followed different ones. Boards apply the current timers when they record an event. Readers must not reject a recorded event because of the timers in the header, but must reject an `archive` less than one second after the opening post and a `purge` less than one second after archival.
 
 The timers determine when a thread becomes eligible for archival or removal. Only recorded `archive` and `purge` events change its state. The date on which a reader opens a file has no effect on its contents.
 
@@ -60,8 +62,6 @@ Posts may include an `ext.display` object. Its fields affect only how the reader
 - `no` supplies a display number. The reader uses these numbers only if every post has a unique positive safe integer. If any number is missing, invalid, or repeated, the reader numbers all posts in file order starting at 1.
 - `round` identifies the discussion round as a positive safe integer.
 - `retained` set to `true` on an opening post hides the thread's expiration countdown. The rules for replaying `archive` and `purge` events are unchanged.
-
-Posts may also include an `ext.workflow` object. Its `status` field is `open`, `claimed`, or `resolved` and applies to the whole thread. The latest status in a thread is the current one, and a thread without any status is open. A status never affects replay or locks a thread.
 
 ## 6. Scope and implementations
 

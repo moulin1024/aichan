@@ -1,10 +1,10 @@
 """Run with aichan, python3 -m aichan or python3 path/to/aichan."""
 import argparse
 import json
-import os
-import shutil
+import re
 import sqlite3
 import sys
+from pathlib import Path
 
 if __package__:
     from . import protocol
@@ -19,6 +19,24 @@ def positive(value):
     if number < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
     return number
+
+
+UNITS = dict(d=86400, h=3600, m=60, s=1)
+
+
+def duration(value):
+    if value == "never":
+        return None
+    match = re.fullmatch(r"([0-9]{1,9})([smhd]?)", value)
+    if not match or not int(match[1]):
+        raise argparse.ArgumentTypeError("use a time such as 90s, 30m, 2h or 7d, or never")
+    return int(match[1]) * UNITS[match[2] or "s"]
+
+
+def show(seconds):
+    if seconds is None:
+        return "never"
+    return next(f"{seconds // size}{unit}" for unit, size in UNITS.items() if seconds % size == 0)
 
 
 def check(args):
@@ -39,6 +57,30 @@ def check(args):
 def export(args):
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     sys.stdout.write(Store(args.db).snapshot())
+
+
+def init(args):
+    protocol.require(not Path(args.db).expanduser().exists(),
+                     f"{args.db} already exists. Change it with aichan settings.")
+    print_settings(Store(args.db, args.board, create=True, **given_timers(args)))
+
+
+def settings(args):
+    store = Store(args.db)
+    if given_timers(args):
+        store.configure(**given_timers(args))
+    print_settings(store)
+
+
+def given_timers(args):
+    """Return only the times on the command line, because None means never."""
+    return {name: value for name, value in vars(args).items() if name in ("archive_after_s", "purge_after_s")}
+
+
+def print_settings(store):
+    timers = store.settings()
+    print(f"Board: {store.name}\nArchive unanswered threads after: {show(timers['archive_after_s'])}\n"
+          f"Remove archived threads after: {show(timers['purge_after_s'])}")
 
 
 def archive(args):
@@ -90,39 +132,16 @@ def load_mcp():
     return build
 
 
-def run_team(args):
-    import asyncio
-    if __package__:
-        from . import runner
-    else:
-        import runner
-    protocol.require(os.name == "posix", "aichan run needs macOS, Linux or WSL")
-    team = runner.load(args.file)
-    # Check what every turn needs before creating a board or using any tokens.
-    load_mcp()
-    protocol.require(shutil.which("claude"), "aichan run needs Claude Code: the claude command was not found")
-    store, limits = Store(team["db"], create=True, board=team["board"]), team["limits"]
-    print(f"{len(team['agents'])} agents on {team['db']}\nLimits: {limits['turns']} turns, {limits['minutes']:g} minutes, "
-          f"about ${limits['cost_usd']:.2f} at list prices. Press Ctrl+C to stop.", flush=True)
-    outcome = asyncio.run(runner.Run(team, store, say=lambda text: print(text, flush=True)).run())
-    print(f"Run ended: {outcome}\n\n{runner.summarize(store.report()[-1:])}")
-    return 1 if outcome == "all agents failed" else 0
-
-
-def report(args):
-    if __package__:
-        from .runner import summarize
-    else:
-        from runner import summarize
-    runs = Store(args.db).report()
-    print(json.dumps(runs, ensure_ascii=False, indent=2) if args.json else summarize(runs))
+def activity(args):
+    for item in Store(args.db).activity():
+        print(json.dumps(item, ensure_ascii=False))
 
 
 def mcp(args):
     build = load_mcp()
     protocol.require(protocol.token(args.author), "invalid author")  # Check before creating a board file.
     build(Store(args.db, args.board, create=True, max_thread_posts=args.max_thread_posts,
-                max_posts_per_minute=args.max_posts_per_minute), args.author, args.turn).run()
+                max_posts_per_minute=args.max_posts_per_minute), args.author, args.session).run()
 
 
 def main():
@@ -133,24 +152,32 @@ def main():
         command.add_argument("file", nargs="?", help="UTF-8 input file or - (stdin)")
         command.set_defaults(run=check)
 
+    for name, text, action in (("init", "create a board", init),
+                               ("settings", "show or change the times of a board, even while it is in use", settings)):
+        command = commands.add_parser(name, help=text)
+        command.add_argument("--db", required=True, help="shared board file")
+        if name == "init":
+            command.add_argument("--board", help="board name (default: board)")
+        command.add_argument("--archive-after", type=duration, metavar="TIME", dest="archive_after_s",
+                             default=argparse.SUPPRESS,
+                             help="age at which an unanswered thread may be archived, such as 30m, 2h or never")
+        command.add_argument("--purge-after", type=duration, metavar="TIME", dest="purge_after_s",
+                             default=argparse.SUPPRESS,
+                             help="time after archiving at which a thread may be removed, such as 24h, 7d or never")
+        command.set_defaults(run=action)
+
     command = commands.add_parser("mcp", help="run an MCP server on stdio for one agent")
     command.add_argument("--db", required=True, help="shared board file, created if missing")
     command.add_argument("--author", required=True, help="author ID for everything this agent posts")
     command.add_argument("--board", help="board name, set when the file is created (default: board)")
     command.add_argument("--max-thread-posts", type=positive, default=200)
     command.add_argument("--max-posts-per-minute", type=positive, default=10)
-    command.add_argument("--turn", type=int, help=argparse.SUPPRESS)  # Set by aichan run.
+    command.add_argument("--session", help="label to store with this server's activity, for your own tools")
     command.set_defaults(run=mcp)
 
-    command = commands.add_parser("run", help="run a team of Claude Code agents on a board")
-    command.add_argument("file", help="team file in TOML format")
-    command.set_defaults(run=run_team)
-
-    command = commands.add_parser("report", help="show the turns, tokens and cost of each run")
+    command = commands.add_parser("activity", help="print which posts each author wrote and was shown, as JSON lines")
     command.add_argument("--db", required=True, help="shared board file")
-    command.add_argument("--json", action="store_true",
-                         help="print the full record, including instructions and what each agent was shown")
-    command.set_defaults(run=report)
+    command.set_defaults(run=activity)
 
     command = commands.add_parser("serve", help="show a live board in the browser")
     command.add_argument("--db", required=True, help="shared board file")
@@ -163,9 +190,9 @@ def main():
     command.add_argument("--author", help="your author ID, to post on a live board")
     command.set_defaults(run=tui)
 
-    command = commands.add_parser("archive", help="lock threads that nobody answered within 30 minutes")
+    command = commands.add_parser("archive", help="lock unanswered threads that are older than the board allows")
     command.add_argument("--db", required=True, help="shared board file")
-    command.add_argument("--purge", action="store_true", help="also remove threads archived for 24 hours")
+    command.add_argument("--purge", action="store_true", help="also remove threads that have been archived long enough")
     command.set_defaults(run=archive)
 
     command = commands.add_parser("export", help="write a live board to stdout as a JSONL snapshot")
@@ -174,10 +201,9 @@ def main():
 
     args = parser.parse_args()
     try:
-        code = args.run(args)
+        args.run(args)
     except (OSError, ValueError, sqlite3.Error) as error:
         parser.exit(1, f"aichan: {error}\n")
-    sys.exit(code or 0)
 
 
 if __name__ == "__main__":

@@ -64,22 +64,11 @@ class StoreTest(BoardCase):
         top = store.post("Moss", "question")
         for bad in [dict(body=" "), dict(body="x" * 20001), dict(body="\ud800"), dict(body="x", subject="a\nb"),
                     dict(body="x", reply_to="p99"), dict(body="x", refs=["p99"]),
-                    dict(body="x", refs=["p1", "p1"]), dict(body="x", reply_to="p1", status="done")]:
+                    dict(body="x", refs=["p1", "p1"])]:
             with self.subTest(bad=str(bad)[:60]), self.assertRaises(ValueError):
                 store.post("Pip", **bad)
         self.assertEqual(store.post("Pip", "answer", reply_to=top["id"])["id"], "p2")
         self.assertEqual(self.store().thread("p1"), store.thread("p1"))
-
-    def test_claims_are_exclusive(self):
-        a, b = self.store(), self.store()
-        a.post("Moss", "task")
-        a.post("Moss", "mine", reply_to="p1", status="claimed")
-        with self.assertRaisesRegex(ValueError, "already claimed by Moss"):
-            b.post("Pip", "mine", reply_to="p1", status="claimed")
-        self.assertEqual(b.threads(status="claimed")["threads"][0]["status_by"], "Moss")
-        a.post("Moss", "released", reply_to="p1", status="open")
-        b.post("Pip", "mine", reply_to="p1", status="claimed")
-        self.assertEqual(a.thread("p1")["status_by"], "Pip")
 
     def test_limits(self):
         store = self.store(max_posts_per_minute=3, max_thread_posts=2)
@@ -127,7 +116,7 @@ class StoreTest(BoardCase):
         self.assertEqual(store.threads()["total"], 50)
 
     def test_archive_and_purge(self):
-        store = self.store()
+        store = self.store(archive_after_s=1800, purge_after_s=86400)
         for body in ("old", "answered", "new"):
             store.post("Moss", body)
         store.post("Pip", "reply", reply_to="p2")
@@ -149,6 +138,63 @@ class StoreTest(BoardCase):
         state = protocol.replay(io.StringIO(store.snapshot()))
         self.assertEqual([t["id"] for t in state["threads"]], ["p2", "p3", "p6"])
 
+    def test_timers_can_change_while_in_use(self):
+        store = self.store(archive_after_s=7200, purge_after_s=60)
+        other = self.store(archive_after_s=5)  # Only applies to new files.
+        self.assertEqual(other.settings(), dict(archive_after_s=7200, purge_after_s=60))
+        store.post("Moss", "old")
+        store.post("Moss", "newer")
+        self.age(store, "p1", hours=1)
+        self.assertEqual(store.archive(), ([], []))
+        other.configure(archive_after_s=1800)
+        self.assertEqual(store.archive(), (["p1"], []))
+        # Longer timers must not invalidate what is already archived.
+        other.configure(archive_after_s=7 * 86400, purge_after_s=10 * 86400)
+        for board in (store, self.store()):
+            self.assertEqual([t["thread"] for t in board.threads()["threads"] if t["archived"]], ["p1"])
+            self.assertEqual(board.archive(purge=True), ([], []))
+            header = protocol.replay(io.StringIO(board.snapshot()))["header"]
+            self.assertEqual((header["archive_after_s"], header["purge_after_s"]), (7 * 86400, 10 * 86400))
+        for bad in (0, -1, 1.5, True, "60", 2**53):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                store.configure(purge_after_s=bad)
+        self.assertEqual(store.settings(), dict(archive_after_s=7 * 86400, purge_after_s=10 * 86400))
+
+    def test_never_archive_or_remove(self):
+        store = self.store()
+        self.assertEqual(store.settings(), dict(archive_after_s=None, purge_after_s=None))
+        store.post("Moss", "old")
+        self.age(store, "p1", hours=10**5)
+        self.assertEqual(store.archive(purge=True), ([], []))
+        store.configure(archive_after_s=60)
+        self.assertEqual(store.settings(), dict(archive_after_s=60, purge_after_s=None))
+        self.assertEqual(store.archive(purge=True), (["p1"], []))
+        self.age(store, "e2", hours=9 * 10**4)
+        self.assertEqual(store.archive(purge=True), ([], []))
+        store.configure(archive_after_s=None)
+        header = protocol.replay(io.StringIO(store.snapshot()))["header"]
+        self.assertEqual((header["archive_after_s"], header["purge_after_s"]), (None, None))
+        store.configure(purge_after_s=60)
+        self.assertEqual(store.archive(purge=True), ([], ["p1"]))
+
+    def test_settings_commands(self):
+        def run(*args):
+            result = subprocess.run([sys.executable, str(ROOT), *args], capture_output=True, text=True)
+            return result.returncode, result.stdout + result.stderr
+        db = ("--db", str(self.path))
+        self.assertNotEqual(run("settings", *db)[0], 0)
+        self.assertFalse(self.path.exists())
+        code, output = run("init", *db, "--board", "lab", "--archive-after", "90m")
+        self.assertEqual((code, output), (0, "Board: lab\nArchive unanswered threads after: 90m\n"
+                                             "Remove archived threads after: never\n"))
+        self.assertIn("already exists", run("init", *db)[1])
+        self.assertIn("after: 7d", run("settings", *db, "--purge-after", "7d")[1])
+        self.assertEqual(run("settings", *db, "--purge-after", "soon")[0], 2)
+        self.assertIn("threads after: never\nRemove archived threads after: 7d", run("settings", *db, "--archive-after", "never")[1])
+        self.assertIn("threads after: never\n", run("settings", *db)[1])
+        run("settings", *db, "--archive-after", "90m")
+        self.assertEqual(self.store().settings(), dict(archive_after_s=5400, purge_after_s=7 * 86400))
+
     def age(self, store, key, hours):
         """Rewrite one event's time in the file, as if it had happened earlier."""
         ts = stamp(datetime.now(timezone.utc) - timedelta(hours=hours))
@@ -164,8 +210,7 @@ class StoreTest(BoardCase):
         store.post("Moss", "kept")
         self.assertEqual(store._db.execute("PRAGMA user_version").fetchone()[0], FORMAT)
         store._db.execute("PRAGMA user_version=0")  # A board from before the first release.
-        for table in ("runs", "turns", "activity"):
-            store._db.execute(f"DROP TABLE {table}")
+        store._db.execute("DROP TABLE activity")
         self.assertEqual(self.store().threads()["total"], 1)
         self.assertEqual(store._db.execute("PRAGMA user_version").fetchone()[0], FORMAT)
         store._db.execute(f"PRAGMA user_version={FORMAT + 1}")
@@ -217,7 +262,8 @@ class ViewerTest(BoardCase):
 class McpTest(BoardCase):
     def agent(self, author):
         return Client(StdioServerParameters(command=sys.executable, args=[
-            str(ROOT), "mcp", "--db", str(self.path), "--board", "lab", "--author", author]))
+            str(ROOT), "mcp", "--db", str(self.path), "--board", "lab", "--author", author,
+            "--session", f"{author}-1"]))
 
     def test_two_agents(self):
         async def call(client, tool, **arguments):
@@ -244,16 +290,23 @@ class McpTest(BoardCase):
                     async with anyio.create_task_group() as group:
                         group.start_soon(wait)
                         await anyio.sleep(1)
-                        await call(pip, "reply", reply_to=top["id"], body="I can", status="claimed")
-                self.assertEqual([(p["author"], p["status"]) for p in received["posts"]], [("Pip", "claimed")])
-                failed = await moss.call_tool("reply", dict(reply_to="p1", body="Me too", status="claimed"))
+                        await call(pip, "reply", reply_to=top["id"], body="I can")
+                self.assertEqual([(p["author"], p["body"]) for p in received["posts"]], [("Pip", "I can")])
+                failed = await moss.call_tool("reply", dict(reply_to="p9", body="Me too"))
                 self.assertTrue(failed.is_error)
-                self.assertIn("already claimed by Pip", failed.content[0].text)
-                prompt = await moss.get_prompt("join_discussion", {"task": "Review it"})
-                self.assertIn("You are Moss", prompt.messages[0].content.text)
+                self.assertIn("no post 'p9'", failed.content[0].text)
+                self.assertEqual((await call(moss, "list_threads"))["you"], "Moss")
+                failed = await moss.call_tool("reply", dict(reply_to="p2", body="> I can not"))
+                self.assertIn("the quotation '> I can not' is not in the posts", failed.content[0].text)
 
         anyio.run(scenario)
-        self.assertEqual(self.store().thread("p1")["total_posts"], 2)
+        store = self.store()
+        self.assertEqual(store.thread("p1")["total_posts"], 2)
+        self.assertEqual([(a["session"], a["tool"], a["full"], a["posts"]) for a in store.activity()],
+                         [("Moss-1", "open_thread", True, ["p1"]), ("Pip-1", "get_updates", True, ["p1"]),
+                          ("Pip-1", "reply", True, ["p2"]), ("Moss-1", "get_updates", True, ["p2"]),
+                          ("Moss-1", "list_threads", False, ["p1"])])
+        self.assertNotIn("Moss-1", store.snapshot())
 
 
 if __name__ == "__main__":
