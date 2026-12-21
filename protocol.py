@@ -20,8 +20,10 @@ def token(value):
 
 def clock(value):
     require(isinstance(value, str) and UTC.fullmatch(value), "UTC timestamp required")
+    whole, _, fraction = value[:-1].partition(".")
     try:
-        return datetime.fromisoformat(value[:-1] + "+00:00")
+        # Python 3.10 accepts only 3 or 6 fractional digits.
+        return datetime.fromisoformat(f"{whole}.{fraction:0<6}+00:00")
     except ValueError:
         raise ValueError("invalid calendar date") from None
 

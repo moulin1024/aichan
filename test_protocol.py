@@ -82,6 +82,14 @@ class ProtocolTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.events(bad)
 
+    def test_fractional_seconds(self):
+        self.assertEqual(p.clock(ZERO).microsecond, 0)
+        for digits in range(1, 7):
+            with self.subTest(digits=digits):
+                ts = ZERO[:-1] + "." + "123456"[:digits] + "Z"
+                self.assertEqual(p.clock(ts).microsecond, int("123456"[:digits].ljust(6, "0")))
+                self.assertEqual(self.events(dict(A, ts=ts))[0]["posts"][0]["ts"], ts)
+
     @unittest.skipUnless(shutil.which("node"), "optional browser reader tests")
     def test_optional_display_metadata(self):
         root = dict(A, ext={"display": {"no": 42, "round": 7, "retained": True}})
