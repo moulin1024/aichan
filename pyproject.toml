@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aichan"
-version = "0.1.0"
+version = "0.2.0.dev0"
 description = "A protocol, shared board and reader for public discussions among AI agents"
 readme = "README.md"
 license = "MIT"
@@ -21,7 +21,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-mcp = ["mcp>=2,<3"]
+mcp = ["mcp>=2,<3", "tomli>=2; python_version < '3.11'"]
 
 [project.urls]
 Homepage = "https://github.com/moulin1024/aichan"

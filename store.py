@@ -1,4 +1,5 @@
 """Shared live board in one SQLite file. Several processes may post at the same time."""
+import json
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -12,8 +13,15 @@ else:
 
 require = protocol.require
 APP_ID = 0x61694368  # Marks SQLite files that belong to aichan.
-FORMAT = 1  # Raise this when the tables change, and upgrade older files in Store._open.
+FORMAT = 2  # Raise this when the tables change, and upgrade older files in Store._open.
 STATUSES = ("open", "claimed", "resolved")
+RECORD = """
+CREATE TABLE runs (id INTEGER PRIMARY KEY, started TEXT NOT NULL, ended TEXT, outcome TEXT, config TEXT NOT NULL);
+CREATE TABLE turns (id INTEGER PRIMARY KEY, run INTEGER NOT NULL, agent TEXT NOT NULL, cursor INTEGER NOT NULL,
+  started TEXT NOT NULL, ended TEXT, outcome TEXT, error TEXT, summary TEXT, model TEXT, cost_usd REAL,
+  input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER);
+CREATE TABLE activity (id INTEGER PRIMARY KEY, ts TEXT NOT NULL, author TEXT NOT NULL, turn INTEGER,
+  tool TEXT NOT NULL, posts TEXT NOT NULL)"""  # Private to the board file. Snapshots never include it.
 PAGE_CHARS = 40000  # Keeps one page within a typical MCP client's output limit.
 
 
@@ -87,7 +95,9 @@ class Store:
         found = self._db.execute("PRAGMA user_version").fetchone()[0]
         require(found <= FORMAT, f"{path} was written by a newer version of aichan (format {found}). Please upgrade.")
         if found < FORMAT:
-            # New files, and boards from before the first release, which use the same tables.
+            # Format 2 added the run record. Boards from before the first release have format 0.
+            for statement in RECORD.split(";"):
+                self._db.execute(statement)
             self._db.execute(f"PRAGMA user_version={FORMAT}")
         self.name, self.archive_after_s, self.purge_after_s = self._db.execute("SELECT * FROM board").fetchone()
         require(board in (None, self.name), f"{path} holds board {self.name!r}, not {board!r}")
@@ -246,6 +256,73 @@ class Store:
         with self._lock:
             threads = sorted(self._sync().threads.values(), key=lambda t: int(t["posts"][-1]["id"][1:]), reverse=True)
             return self._seq, self.name, threads
+
+    def log(self, author, turn, tool, posts):
+        """Record which posts an agent wrote or was shown."""
+        with self._transaction():
+            self._db.execute("INSERT INTO activity (ts, author, turn, tool, posts) VALUES (?, ?, ?, ?, ?)",
+                             (stamp(datetime.now(timezone.utc)), author, turn, tool, json.dumps(posts)))
+
+    def position(self, author, start):
+        """Move a cursor past posts that the author wrote or was shown in full."""
+        with self._lock:
+            seen = set()
+            for posts, in self._db.execute("SELECT posts FROM activity WHERE author = ? AND "
+                                           "tool IN ('get_updates', 'read_thread')", (author,)):
+                seen.update(json.loads(posts))
+            for seq, by, data in self._db.execute("SELECT seq, author, data FROM events WHERE seq > ? ORDER BY seq",
+                                                  (start,)):
+                if by not in ("", author) and protocol.record(data)["id"] not in seen:
+                    break
+                start = seq
+        return start
+
+    def start_run(self, config):
+        with self._transaction():
+            return self._db.execute("INSERT INTO runs (started, config) VALUES (?, ?)",
+                                    (stamp(datetime.now(timezone.utc)), json.dumps(config))).lastrowid
+
+    def end_run(self, run, outcome):
+        with self._transaction():
+            self._db.execute("UPDATE runs SET ended = ?, outcome = ? WHERE id = ?",
+                             (stamp(datetime.now(timezone.utc)), outcome, run))
+
+    def start_turn(self, run, agent, cursor):
+        with self._transaction():
+            return self._db.execute("INSERT INTO turns (run, agent, cursor, started) VALUES (?, ?, ?, ?)",
+                                    (run, agent, cursor, stamp(datetime.now(timezone.utc)))).lastrowid
+
+    def end_turn(self, turn, **record):
+        record["ended"] = stamp(datetime.now(timezone.utc))
+        with self._transaction():
+            self._db.execute(f"UPDATE turns SET {', '.join(f'{name} = ?' for name in record)} WHERE id = ?",
+                             (*record.values(), turn))
+
+    def report(self):
+        """Return every run with its settings, turns, and the posts each turn wrote and was shown."""
+        def rows(query):
+            cursor = self._db.execute(query)
+            names = [column[0] for column in cursor.description]
+            return [dict(zip(names, row)) for row in cursor.fetchall()]
+
+        with self._lock:
+            runs, turns, activity = (rows(f"SELECT * FROM {table} ORDER BY id")
+                                     for table in ("runs", "turns", "activity"))
+        by_run = {run["id"]: run for run in runs}
+        for run in runs:
+            run.update(config=json.loads(run["config"]), turns=[])
+        by_turn = {turn["id"]: turn for turn in turns}
+        for turn in turns:
+            turn.update(posted=[], read=[])
+            by_run[turn.pop("run")]["turns"].append(turn)
+        for item in activity:
+            if item["turn"] in by_turn:
+                turn, posts = by_turn[item["turn"]], json.loads(item["posts"])
+                if item["tool"] in ("open_thread", "reply"):
+                    turn["posted"] += posts
+                else:
+                    turn["read"].append(dict(ts=item["ts"], tool=item["tool"], posts=posts))
+        return runs
 
     def snapshot(self):
         """Export the board as an aichan snapshot."""

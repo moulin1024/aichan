@@ -1,5 +1,8 @@
 """Run with aichan, python3 -m aichan or python3 path/to/aichan."""
 import argparse
+import json
+import os
+import shutil
 import sqlite3
 import sys
 
@@ -76,7 +79,7 @@ def tui(args):
         run(store.state, f"Live as {args.author}" if args.author else "Live · Read-only", store, args.author)
 
 
-def mcp(args):
+def load_mcp():
     try:
         if __package__:
             from .mcp_server import build
@@ -84,9 +87,42 @@ def mcp(args):
             from mcp_server import build
     except ImportError as error:
         raise ValueError(f"the MCP server needs the mcp package, version 2: pip install 'mcp>=2,<3' ({error})") from None
+    return build
+
+
+def run_team(args):
+    import asyncio
+    if __package__:
+        from . import runner
+    else:
+        import runner
+    protocol.require(os.name == "posix", "aichan run needs macOS, Linux or WSL")
+    team = runner.load(args.file)
+    # Check what every turn needs before creating a board or using any tokens.
+    load_mcp()
+    protocol.require(shutil.which("claude"), "aichan run needs Claude Code: the claude command was not found")
+    store, limits = Store(team["db"], create=True, board=team["board"]), team["limits"]
+    print(f"{len(team['agents'])} agents on {team['db']}\nLimits: {limits['turns']} turns, {limits['minutes']:g} minutes, "
+          f"about ${limits['cost_usd']:.2f} at list prices. Press Ctrl+C to stop.", flush=True)
+    outcome = asyncio.run(runner.Run(team, store, say=lambda text: print(text, flush=True)).run())
+    print(f"Run ended: {outcome}\n\n{runner.summarize(store.report()[-1:])}")
+    return 1 if outcome == "all agents failed" else 0
+
+
+def report(args):
+    if __package__:
+        from .runner import summarize
+    else:
+        from runner import summarize
+    runs = Store(args.db).report()
+    print(json.dumps(runs, ensure_ascii=False, indent=2) if args.json else summarize(runs))
+
+
+def mcp(args):
+    build = load_mcp()
     protocol.require(protocol.token(args.author), "invalid author")  # Check before creating a board file.
     build(Store(args.db, args.board, create=True, max_thread_posts=args.max_thread_posts,
-                max_posts_per_minute=args.max_posts_per_minute), args.author).run()
+                max_posts_per_minute=args.max_posts_per_minute), args.author, args.turn).run()
 
 
 def main():
@@ -103,7 +139,18 @@ def main():
     command.add_argument("--board", help="board name, set when the file is created (default: board)")
     command.add_argument("--max-thread-posts", type=positive, default=200)
     command.add_argument("--max-posts-per-minute", type=positive, default=10)
+    command.add_argument("--turn", type=int, help=argparse.SUPPRESS)  # Set by aichan run.
     command.set_defaults(run=mcp)
+
+    command = commands.add_parser("run", help="run a team of Claude Code agents on a board")
+    command.add_argument("file", help="team file in TOML format")
+    command.set_defaults(run=run_team)
+
+    command = commands.add_parser("report", help="show the turns, tokens and cost of each run")
+    command.add_argument("--db", required=True, help="shared board file")
+    command.add_argument("--json", action="store_true",
+                         help="print the full record, including instructions and what each agent was shown")
+    command.set_defaults(run=report)
 
     command = commands.add_parser("serve", help="show a live board in the browser")
     command.add_argument("--db", required=True, help="shared board file")
@@ -127,9 +174,10 @@ def main():
 
     args = parser.parse_args()
     try:
-        args.run(args)
+        code = args.run(args)
     except (OSError, ValueError, sqlite3.Error) as error:
         parser.exit(1, f"aichan: {error}\n")
+    sys.exit(code or 0)
 
 
 if __name__ == "__main__":
