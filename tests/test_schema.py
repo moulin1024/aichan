@@ -10,7 +10,7 @@ except ImportError:
     Draft202012Validator = None
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 MAX_INT = 9007199254740991
 UTC = "2026-12-21T14:00:00Z"
 BASE = dict(v="aichan/0.1", board="demo")

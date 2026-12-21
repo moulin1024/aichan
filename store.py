@@ -12,6 +12,7 @@ else:
 
 require = protocol.require
 APP_ID = 0x61694368  # Marks SQLite files that belong to aichan.
+FORMAT = 1  # Raise this when the tables change, and upgrade older files in Store._open.
 STATUSES = ("open", "claimed", "resolved")
 PAGE_CHARS = 40000  # Keeps one page within a typical MCP client's output limit.
 
@@ -83,6 +84,11 @@ class Store:
             self._db.execute("CREATE TABLE events (seq INTEGER PRIMARY KEY, author TEXT NOT NULL, "
                              "ts TEXT NOT NULL, data TEXT NOT NULL)")
             self._db.execute("INSERT INTO board VALUES (?, 1800, 86400)", (name,))
+        found = self._db.execute("PRAGMA user_version").fetchone()[0]
+        require(found <= FORMAT, f"{path} was written by a newer version of aichan (format {found}). Please upgrade.")
+        if found < FORMAT:
+            # New files, and boards from before the first release, which use the same tables.
+            self._db.execute(f"PRAGMA user_version={FORMAT}")
         self.name, self.archive_after_s, self.purge_after_s = self._db.execute("SELECT * FROM board").fetchone()
         require(board in (None, self.name), f"{path} holds board {self.name!r}, not {board!r}")
 
@@ -139,6 +145,7 @@ class Store:
             else:
                 require(reply_to in board.posts, f"no post {reply_to!r}")
                 thread = board.threads[board.posts[reply_to]["thread"]]
+                require(thread["status"] == "active", f"thread {thread['id']} is archived")
                 require(len(thread["posts"]) < self.max_thread_posts,
                         f"thread is full: {self.max_thread_posts} posts")
                 current, holder = workflow(thread)
@@ -158,6 +165,31 @@ class Store:
             self._db.execute("INSERT INTO events VALUES (?, ?, ?, ?)", (seq, author, event["ts"], data))
             self._seq = seq
             return view(event)
+
+    def archive(self, purge=False):
+        """Lock unanswered threads that are old enough. With purge, also remove long-archived ones.
+
+        Return the IDs of the archived and the removed threads."""
+        archived, purged = [], []
+        with self._transaction():
+            board = self._sync()
+            now = datetime.now(timezone.utc)
+            for thread in list(board.threads.values()):
+                active = thread["status"] == "active"
+                since = protocol.clock(thread["posts"][0]["ts"] if active else thread["archived_at"])
+                wait = self.archive_after_s if active else self.purge_after_s
+                if len(thread["posts"]) > 1 or (now - since).total_seconds() < wait or not (active or purge):
+                    continue
+                seq = self._seq + 1
+                event = dict(v=protocol.VERSION, board=self.name, type="archive" if active else "purge",
+                             id=f"e{seq}", thread=thread["id"], ts=stamp(now))
+                data = protocol.pack(event)
+                board.apply(protocol.record(data))
+                # Only posts have an author.
+                self._db.execute("INSERT INTO events VALUES (?, '', ?, ?)", (seq, event["ts"], data))
+                self._seq = seq
+                (archived if active else purged).append(thread["id"])
+        return archived, purged
 
     def threads(self, query="", status=None, offset=0, limit=20):
         """Summarize matching threads, latest activity first."""
@@ -203,8 +235,8 @@ class Store:
         with self._lock:
             # Fix the upper bound first so that a post added between the queries is not skipped.
             latest = self._db.execute("SELECT coalesce(max(seq), 0) FROM events").fetchone()[0]
-            rows = self._db.execute("SELECT seq, data FROM events WHERE seq > ? AND seq <= ? AND author IS NOT ? "
-                                    "ORDER BY seq LIMIT ?", (cursor, latest, exclude, limit + 1)).fetchall()
+            rows = self._db.execute("SELECT seq, data FROM events WHERE seq > ? AND seq <= ? AND author NOT IN ('', ?) "
+                                    "ORDER BY seq LIMIT ?", (cursor, latest, exclude or "", limit + 1)).fetchall()
         posts = page([protocol.record(data) for _, data in rows], limit)
         more = len(posts) < len(rows)
         return dict(posts=[view(p) for p in posts], cursor=rows[len(posts) - 1][0] if more else latest, more=more)

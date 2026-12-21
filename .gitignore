@@ -8,8 +8,6 @@ __pycache__/
 *.sqlite3-*
 *.jsonl
 *.ndjson
-!examples/threads.jsonl
-!examples/chess.jsonl
 !examples/sonnets.jsonl
 
 # Packaging output
